@@ -8,12 +8,17 @@ namespace NetworkChat.Server;
 
 public sealed class ClientSession(TcpClient socket, ChatRoom room) : IParticipant
 {
-    private readonly Channel<Packet> outgoing = Channel.CreateBounded<Packet>(256);
+    private readonly Channel<IReadOnlyList<Packet>> outgoing = Channel.CreateBounded<IReadOnlyList<Packet>>(256);
     public string Name { get; private set; } = "";
 
     public void Send(Packet packet)
     {
-        if (!outgoing.Writer.TryWrite(packet)) socket.Dispose();
+        SendBatch([packet]);
+    }
+
+    public void SendBatch(IReadOnlyList<Packet> batch)
+    {
+        if (!outgoing.Writer.TryWrite(batch)) socket.Dispose();
     }
 
     public async Task RunAsync(CancellationToken serverToken)
@@ -44,7 +49,12 @@ public sealed class ClientSession(TcpClient socket, ChatRoom room) : IParticipan
                 try
                 {
                     while (await packets.ReadAsync(token) is { } packet)
-                        if (packet.Type == PacketType.Chat) room.Say(this, packet.Text);
+                        switch (packet.Type)
+                        {
+                            case PacketType.Chat: room.Say(this, packet.Text); break;
+                            case PacketType.Edit: room.Change(this, packet.MessageId, packet.Text, false); break;
+                            case PacketType.Delete: room.Change(this, packet.MessageId, null, true); break;
+                        }
                 }
                 finally
                 {
@@ -70,8 +80,9 @@ public sealed class ClientSession(TcpClient socket, ChatRoom room) : IParticipan
     {
         try
         {
-            await foreach (var packet in outgoing.Reader.ReadAllAsync(lifetime.Token))
-                await packets.WriteAsync(packet, lifetime.Token);
+            await foreach (var batch in outgoing.Reader.ReadAllAsync(lifetime.Token))
+                foreach (var packet in batch)
+                    await packets.WriteAsync(packet, lifetime.Token);
         }
         catch (Exception ex) when (ex is IOException or SocketException or
             OperationCanceledException or ObjectDisposedException)

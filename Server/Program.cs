@@ -17,13 +17,13 @@ Console.CancelKeyPress += (_, e) =>
 
 try
 {
-    var server = new TcpChatServer(port);
+    var server = new TcpChatServer(port, historyPath: Path.GetFullPath("chat-history.json"));
     var running = server.RunAsync(stop.Token);
     if (!running.IsCompleted) Console.WriteLine($"Сервер слушает порт {port}. Ctrl+C для выхода.");
     await running;
     return 0;
 }
-catch (SocketException e)
+catch (Exception e) when (e is SocketException or IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
 {
     Console.Error.WriteLine($"Не удалось запустить сервер: {e.Message}");
     return 1;

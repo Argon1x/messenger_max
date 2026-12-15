@@ -3,3 +3,6 @@ obj/
 .vs/
 .idea/
 .DS_Store
+
+chat-history.json
+chat-history.json.tmp

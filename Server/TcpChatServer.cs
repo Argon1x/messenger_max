@@ -3,10 +3,10 @@ using System.Net.Sockets;
 
 namespace NetworkChat.Server;
 
-public sealed class TcpChatServer(int port, IPAddress? address = null)
+public sealed class TcpChatServer(int port, IPAddress? address = null, string? historyPath = null)
 {
     private readonly TcpListener listener = new(address ?? IPAddress.Any, port);
-    private readonly ChatRoom room = new();
+    private readonly ChatRoom room = new(historyPath);
 
     public int Port => ((IPEndPoint)listener.LocalEndpoint).Port;
 

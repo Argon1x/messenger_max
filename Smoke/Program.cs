@@ -100,10 +100,92 @@ try
         throw new Exception("После остановки сервер всё ещё принимает подключения.");
     }
     catch (SocketException) { }
+    await CheckSavedHistory();
     Console.WriteLine("Проверки TCP-чата прошли.");
 }
 finally
 {
     stop.Cancel();
     await serverTask.WaitAsync(token);
+}
+
+async Task CheckSavedHistory()
+{
+    var historyFile = Path.Combine(Path.GetTempPath(), $"messenger-max-test-{Guid.NewGuid():N}.json");
+    try
+    {
+        Guid keptId;
+        using (var shutdown = new CancellationTokenSource())
+        {
+            var instance = new TcpChatServer(0, ip, historyFile);
+            var running = instance.RunAsync(shutdown.Token);
+            try
+            {
+                using var owner = await ChatConnection.ConnectAsync(ip, instance.Port, "Автор", token);
+                using var other = await ChatConnection.ConnectAsync(ip, instance.Port, "Читатель", token);
+                await owner.SendAsync("Первый текст", token);
+                var first = await Expect(owner, PacketType.Chat);
+                keptId = first.MessageId ?? throw new Exception("Нет ID сообщения.");
+                Check((await Expect(other, PacketType.Chat)).MessageId == keptId, "Клиенты получили разные ID.");
+
+                await other.EditAsync(keptId, "Чужая правка", token);
+                Check((await Expect(other, PacketType.Error)).Text?.Contains("только свои") == true, "Разрешена чужая правка.");
+                await other.DeleteAsync(keptId, token);
+                Check((await Expect(other, PacketType.Error)).Text?.Contains("только свои") == true, "Разрешено чужое удаление.");
+
+                await owner.EditAsync(keptId, "Исправленный текст", token);
+                foreach (var client in new[] { owner, other })
+                    Check(await Expect(client, PacketType.Edit) is { Text: "Исправленный текст" } edit &&
+                        edit.MessageId == keptId, "Правка не дошла до обоих клиентов.");
+
+                await owner.SendAsync("Удаляемый текст", token);
+                var removedId = (await Expect(owner, PacketType.Chat)).MessageId!.Value;
+                await Expect(other, PacketType.Chat);
+                await owner.DeleteAsync(removedId, token);
+                foreach (var client in new[] { owner, other })
+                    Check((await Expect(client, PacketType.Delete)).MessageId == removedId, "Удаление не дошло до обоих клиентов.");
+
+                using var newcomer = await ChatConnection.ConnectAsync(ip, instance.Port, "Новый", token);
+                Check((await Expect(newcomer, PacketType.History)).Text == "Исправленный текст",
+                    "Новое подключение не получило изменённый текст.");
+                Check((await newcomer.ReadAsync(token))?.Type == PacketType.Notice, "В истории осталось удалённое сообщение.");
+
+                owner.Dispose();
+                while ((await Expect(other, PacketType.Roster)).Users?.Contains("Автор") == true) { }
+                using var sameName = await ChatConnection.ConnectAsync(ip, instance.Port, "Автор", token);
+                await sameName.DeleteAsync(keptId, token);
+                Check((await Expect(sameName, PacketType.Error)).Text?.Contains("текущего подключения") == true,
+                    "Повторный вход разрешил удалить старое сообщение.");
+            }
+            finally
+            {
+                shutdown.Cancel();
+                await running.WaitAsync(token);
+            }
+        }
+
+        using var stopAgain = new CancellationTokenSource();
+        var restarted = new TcpChatServer(0, ip, historyFile);
+        var restartedTask = restarted.RunAsync(stopAgain.Token);
+        try
+        {
+            using var reader = await ChatConnection.ConnectAsync(ip, restarted.Port, "Автор", token);
+            var saved = await Expect(reader, PacketType.History);
+            Check(saved.MessageId == keptId && saved.Text == "Исправленный текст", "История потерялась при перезапуске.");
+            Check((await reader.ReadAsync(token))?.Type == PacketType.Notice, "Удалённое сообщение вернулось после перезапуска.");
+            await reader.EditAsync(keptId, "Старая правка", token);
+            Check((await Expect(reader, PacketType.Error)).Text?.Contains("текущего подключения") == true,
+                "Сообщение из прошлой сессии получилось изменить.");
+        }
+        finally
+        {
+            stopAgain.Cancel();
+            await restartedTask.WaitAsync(token);
+        }
+    }
+    finally
+    {
+        File.Delete(historyFile);
+        File.Delete(historyFile + ".tmp");
+    }
 }

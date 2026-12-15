@@ -41,6 +41,12 @@ public sealed class ChatConnection : IDisposable
     public Task SendAsync(string text, CancellationToken token) =>
         packets.WriteAsync(new Packet(PacketType.Chat, Text: text), token);
 
+    public Task EditAsync(Guid id, string text, CancellationToken token) =>
+        packets.WriteAsync(new Packet(PacketType.Edit, Text: text, MessageId: id), token);
+
+    public Task DeleteAsync(Guid id, CancellationToken token) =>
+        packets.WriteAsync(new Packet(PacketType.Delete, MessageId: id), token);
+
     public Task<Packet?> ReadAsync(CancellationToken token) => packets.ReadAsync(token);
 
     public void Dispose()

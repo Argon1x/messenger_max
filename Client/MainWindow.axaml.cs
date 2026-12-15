@@ -13,6 +13,8 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? session;
     private ChatConnection? connection;
     private bool sending;
+    private string? currentName;
+    private Guid? editingId;
 
     public MainWindow()
     {
@@ -21,8 +23,18 @@ public sealed partial class MainWindow : Window
         ConnectButton.Click += async (_, _) => await ConnectAsync();
         DisconnectButton.Click += (_, _) => session?.Cancel();
         SendButton.Click += async (_, _) => await SendAsync();
+        EditButton.Click += (_, _) => StartEdit();
+        DeleteButton.Click += async (_, _) => await SendAsync(delete: true);
+        MessagesList.SelectionChanged += (_, _) => SetMessageActions();
         InputBox.KeyDown += async (_, e) =>
         {
+            if (e.Key == Key.Escape && editingId is not null)
+            {
+                FinishEdit();
+                InputBox.Clear();
+                e.Handled = true;
+                return;
+            }
             if (e.Key != Key.Enter) return;
             e.Handled = true;
             await SendAsync();
@@ -52,6 +64,7 @@ public sealed partial class MainWindow : Window
             timeout.CancelAfter(TimeSpan.FromSeconds(8));
             using var connected = await ChatConnection.ConnectAsync(ip, port, name, timeout.Token);
             connection = connected;
+            currentName = name;
             ClearSession();
             SetControls($"Подключён как {name}");
             InputBox.Focus();
@@ -73,23 +86,33 @@ public sealed partial class MainWindow : Window
         finally
         {
             connection = null;
+            currentName = null;
+            FinishEdit();
             session = null;
             ClearUsers();
             SetControls(status);
         }
     }
 
-    private async Task SendAsync()
+    private async Task SendAsync(bool delete = false)
     {
         var text = InputBox.Text?.Trim();
         if (connection is not { } target || session is not { } lifetime ||
-            string.IsNullOrEmpty(text) || sending) return;
+            (!delete && string.IsNullOrEmpty(text)) || sending) return;
+        var id = delete ? SelectedOwnMessage?.Id : editingId;
+        if (delete && id is null) return;
         sending = true;
         try
         {
-            await target.SendAsync(text, lifetime.Token);
-            if (ReferenceEquals(target, connection) && InputBox.Text?.Trim() == text)
+            if (delete) await target.DeleteAsync(id!.Value, lifetime.Token);
+            else if (id is { } edit) await target.EditAsync(edit, text!, lifetime.Token);
+            else await target.SendAsync(text!, lifetime.Token);
+            if (ReferenceEquals(target, connection) &&
+                ((!delete && InputBox.Text?.Trim() == text) || (delete && id == editingId)))
+            {
                 InputBox.Clear();
+                FinishEdit();
+            }
         }
         catch (OperationCanceledException) { }
         catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException)
@@ -107,5 +130,6 @@ public sealed partial class MainWindow : Window
         DisconnectButton.IsEnabled = session is not null;
         HostBox.IsEnabled = PortBox.IsEnabled = NameBox.IsEnabled = session is null;
         InputBox.IsEnabled = SendButton.IsEnabled = connection is not null;
+        SetMessageActions();
     }
 }
