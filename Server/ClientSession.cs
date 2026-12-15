@@ -52,6 +52,7 @@ public sealed class ClientSession(TcpClient socket, ChatRoom room) : IParticipan
                         switch (packet.Type)
                         {
                             case PacketType.Chat: room.Say(this, packet.Text); break;
+                            case PacketType.Image: room.SendImage(this, packet); break;
                             case PacketType.Edit: room.Change(this, packet.MessageId, packet.Text, false); break;
                             case PacketType.Delete: room.Change(this, packet.MessageId, null, true); break;
                         }
@@ -85,7 +86,7 @@ public sealed class ClientSession(TcpClient socket, ChatRoom room) : IParticipan
                     await packets.WriteAsync(packet, lifetime.Token);
         }
         catch (Exception ex) when (ex is IOException or SocketException or
-            OperationCanceledException or ObjectDisposedException)
+            OperationCanceledException or ObjectDisposedException or InvalidDataException)
         {
             lifetime.Cancel();
         }

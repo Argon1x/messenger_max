@@ -24,6 +24,8 @@ public sealed partial class MainWindow : Window
         DisconnectButton.Click += (_, _) => session?.Cancel();
         SendButton.Click += async (_, _) => await SendAsync();
         EditButton.Click += (_, _) => StartEdit();
+        AttachImageButton.Click += async (_, _) => await PickAndSendImageAsync();
+        SaveImageButton.Click += async (_, _) => await SaveSelectedImageAsync();
         DeleteButton.Click += async (_, _) => await SendAsync(delete: true);
         MessagesList.SelectionChanged += (_, _) => SetMessageActions();
         InputBox.KeyDown += async (_, e) =>
@@ -39,7 +41,11 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             await SendAsync();
         };
-        Closed += (_, _) => session?.Cancel();
+        Closed += (_, _) =>
+        {
+            session?.Cancel();
+            ClearMessages();
+        };
     }
 
     private async Task ConnectAsync()
@@ -69,7 +75,10 @@ public sealed partial class MainWindow : Window
             SetControls($"Подключён как {name}");
             InputBox.Focus();
             while (await connected.ReadAsync(lifetime.Token) is { } packet)
-                ShowPacket(packet);
+            {
+                if (lifetime.IsCancellationRequested) break;
+                await ShowPacketAsync(packet, lifetime.Token);
+            }
         }
         catch (OperationCanceledException)
         {

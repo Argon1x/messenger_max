@@ -101,6 +101,8 @@ try
     }
     catch (SocketException) { }
     await CheckSavedHistory();
+    await CheckImages();
+    await CheckOldServer();
     Console.WriteLine("Проверки TCP-чата прошли.");
 }
 finally
@@ -188,4 +190,98 @@ async Task CheckSavedHistory()
         File.Delete(historyFile);
         File.Delete(historyFile + ".tmp");
     }
+}
+
+async Task CheckImages()
+{
+    var sample = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aCHsAAAAASUVORK5CYII=");
+    Check(ChatImage.VerifiedName("photo.gif", sample) is null, "Принято расширение GIF.");
+    Check(ChatImage.VerifiedName("photo.png", [1, 2, 3]) is null, "Принят файл без заголовка PNG.");
+    Check(ChatImage.VerifiedName("photo.png", new byte[ChatImage.MaxBytes + 1]) is null, "Принят файл больше 5 МБ.");
+    using var wire = new MemoryStream();
+    using (var stream = new PacketStream(wire))
+    {
+        var large = new byte[ChatImage.MaxBytes];
+        sample.CopyTo(large, 0);
+        await stream.WriteAsync(new Packet(PacketType.Image, FileName: "photo.png", Image: large), token);
+        await stream.WriteAsync(new Packet(PacketType.Chat, Text: "Следующий пакет"), token);
+        wire.Position = 0;
+        Check((await stream.ReadAsync(token))?.Image?.Length == large.Length, "Пакет 5 МБ не прошёл.");
+        Check((await stream.ReadAsync(token))?.Text == "Следующий пакет", "Картинка нарушила границы пакетов.");
+    }
+
+    var path = Path.Combine(Path.GetTempPath(), $"messenger-max-images-{Guid.NewGuid():N}.json");
+    try
+    {
+        using (var shutdown = new CancellationTokenSource())
+        {
+            var instance = new TcpChatServer(0, ip, path);
+            var running = instance.RunAsync(shutdown.Token);
+            try
+            {
+                using var owner = await ChatConnection.ConnectAsync(ip, instance.Port, "Автор фото", token);
+                using var other = await ChatConnection.ConnectAsync(ip, instance.Port, "Читатель фото", token);
+                Check(owner.SupportsImages && other.SupportsImages, "Сервер не сообщил о поддержке фото.");
+                await owner.SendImageAsync("ложный.jpg", sample, token);
+                Check((await Expect(owner, PacketType.Error)).Text == ChatImage.Error, "Сервер принял PNG под именем JPEG.");
+                await owner.SendImageAsync("проверка.png", sample, token);
+                foreach (var client in new[] { owner, other })
+                {
+                    var packet = await Expect(client, PacketType.Image);
+                    Check(packet.FileName == "проверка.png" && packet.Name == "Автор фото" &&
+                          packet.Image?.SequenceEqual(sample) == true, "Изображение не дошло без изменений.");
+                }
+            }
+            finally
+            {
+                shutdown.Cancel();
+                await running.WaitAsync(token);
+            }
+        }
+
+        using var stopAgain = new CancellationTokenSource();
+        var restarted = new TcpChatServer(0, ip, path);
+        var restartedTask = restarted.RunAsync(stopAgain.Token);
+        try
+        {
+            using var reader = await ChatConnection.ConnectAsync(ip, restarted.Port, "Новый", token);
+            var packet = await Expect(reader, PacketType.History);
+            Check(packet.FileName == "проверка.png" && packet.Image?.SequenceEqual(sample) == true,
+                "Изображение не восстановилось из истории.");
+        }
+        finally
+        {
+            stopAgain.Cancel();
+            await restartedTask.WaitAsync(token);
+        }
+    }
+    finally
+    {
+        File.Delete(path);
+        File.Delete(path + ".tmp");
+    }
+}
+
+async Task CheckOldServer()
+{
+    using var listener = new TcpListener(ip, 0);
+    listener.Start();
+    var pending = ChatConnection.ConnectAsync(ip, ((IPEndPoint)listener.LocalEndpoint).Port, "Автор", token);
+    using var accepted = await listener.AcceptTcpClientAsync(token);
+    using var wire = new PacketStream(accepted.GetStream());
+    Check((await wire.ReadAsync(token))?.Type == PacketType.Join, "Клиент не отправил запрос входа.");
+    await wire.WriteAsync(new Packet(PacketType.Welcome), token);
+    using var client = await pending;
+    Check(!client.SupportsImages, "Старый сервер определился как поддерживающий фото.");
+    try
+    {
+        await client.SendImageAsync("фото.png", new byte[20000], token);
+        throw new Exception("Пакет ушёл на старый сервер.");
+    }
+    catch (InvalidDataException e)
+    {
+        Check(e.Message.Contains("Перезапусти"), "Нет подсказки для старого сервера.");
+    }
+    await client.SendAsync("Я всё ещё в чате", token);
+    Check((await wire.ReadAsync(token))?.Type == PacketType.Chat, "Отказ отправки нарушил текстовый чат.");
 }

@@ -24,7 +24,7 @@ public sealed class ChatRoom
         lock (gate)
         {
             if (!users.TryAdd(person.Name, person)) return false;
-            person.Send(new Packet(PacketType.Welcome));
+            person.Send(new Packet(PacketType.Welcome, SupportsImages: true));
             person.SendBatch(history.Messages.Select(message => message with { Type = PacketType.History }).ToArray());
             Broadcast(new Packet(PacketType.Notice, Text: $"{person.Name} вошёл в чат.",
                 Time: DateTimeOffset.UtcNow));
@@ -48,6 +48,26 @@ public sealed class ChatRoom
         }
     }
 
+    public void SendImage(IParticipant person, Packet packet)
+    {
+        var name = ChatImage.VerifiedName(packet.FileName, packet.Image);
+        if (name is null)
+        {
+            person.Send(new Packet(PacketType.Error, Text: ChatImage.Error));
+            return;
+        }
+
+        lock (gate)
+        {
+            var id = Guid.NewGuid();
+            var message = new Packet(PacketType.Image, Name: person.Name, Time: DateTimeOffset.UtcNow,
+                MessageId: id, Image: packet.Image, FileName: name);
+            if (!Save(person, [.. history.Messages, message])) return;
+            authors[id] = person;
+            Broadcast(message);
+        }
+    }
+
     public void Change(IParticipant person, Guid? messageId, string? text, bool delete)
     {
         lock (gate)
@@ -65,6 +85,11 @@ public sealed class ChatRoom
             if (delete) updated.RemoveAt(index);
             else
             {
+                if (updated[index].Image is not null)
+                {
+                    person.Send(new Packet(PacketType.Error, Text: "Изображение можно удалить, но нельзя редактировать."));
+                    return;
+                }
                 text = ValidateText(person, text);
                 if (text is null) return;
                 updated[index] = updated[index] with { Text = text };
